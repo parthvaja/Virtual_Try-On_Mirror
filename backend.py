@@ -1,14 +1,28 @@
 """
-Virtual Try-On Mirror — Core CV Engine
+Virtual Try-On Mirror — Core CV Engine + Flask Server
 
 Provides real-time pose estimation via YOLOv8n-pose and accessory overlay
-functions for hat, glasses, and necklace placement. Designed for Jetson ARM64
-with CUDA acceleration.
+functions for hat, glasses, and necklace placement. Serves the web UI and
+MJPEG video stream over Flask. Designed for Jetson ARM64 with CUDA
+acceleration.
 """
+
+import os
+import threading
+from datetime import datetime
 
 import cv2
 import numpy as np
+from flask import Flask, Response, jsonify, render_template, request, send_from_directory
 from ultralytics import YOLO
+
+# ---------------------------------------------------------------------------
+# Flask application
+# ---------------------------------------------------------------------------
+
+app = Flask(__name__)
+
+os.makedirs("snapshots", exist_ok=True)
 
 # ---------------------------------------------------------------------------
 # Model & capture initialisation
@@ -29,6 +43,10 @@ selected_accessories = {
     "glasses": None,
     "necklace": None,
 }
+
+# Latest processed frame for snapshot capture
+_latest_frame = None
+_frame_lock = threading.Lock()
 
 # Temporal smoothing history: {accessory_type: (x, y)}
 _smooth_positions = {}
@@ -336,3 +354,154 @@ def process_frame(frame):
                         10, 25 + idx * badge_y_offset)
 
     return frame
+
+
+# ---------------------------------------------------------------------------
+# MJPEG streaming generator
+# ---------------------------------------------------------------------------
+
+
+def generate_frames():
+    """Yield MJPEG frames from the webcam with accessory overlays applied.
+
+    Each frame is read from the global ``cap``, processed through
+    ``process_frame``, JPEG-encoded, and yielded as a multipart HTTP chunk.
+    The latest processed frame is also stored under ``_latest_frame`` so the
+    snapshot endpoint can capture it.
+    """
+    global _latest_frame
+
+    while True:
+        success, frame = cap.read()
+        if not success:
+            continue
+
+        frame = process_frame(frame)
+
+        with _frame_lock:
+            _latest_frame = frame.copy()
+
+        _, buffer = cv2.imencode(".jpg", frame)
+        yield (b"--frame\r\n"
+               b"Content-Type: image/jpeg\r\n\r\n" + buffer.tobytes() + b"\r\n")
+
+
+# ---------------------------------------------------------------------------
+# Flask routes
+# ---------------------------------------------------------------------------
+
+
+@app.route("/")
+def index():
+    """Serve the main UI page."""
+    return render_template("index.html")
+
+
+@app.route("/video_feed")
+def video_feed():
+    """Return a multipart MJPEG stream of processed webcam frames."""
+    return Response(generate_frames(),
+                    mimetype="multipart/x-mixed-replace; boundary=frame")
+
+
+@app.route("/accessories")
+def list_accessories():
+    """Return a JSON object listing available accessory files by category.
+
+    Scans each subdirectory under ``accessories/`` and returns filenames that
+    end with ``.png`` (case-insensitive).
+
+    Response format::
+
+        {
+          "hat":      ["cowboy.png", "tophat.png"],
+          "glasses":  ["aviator.png"],
+          "necklace": ["gold_chain.png"]
+        }
+    """
+    base = "accessories"
+    result = {}
+    for category in ("hats", "glasses", "necklaces"):
+        folder = os.path.join(base, category)
+        if os.path.isdir(folder):
+            files = [f for f in sorted(os.listdir(folder))
+                     if f.lower().endswith(".png")]
+        else:
+            files = []
+        # Map folder names to singular keys used in selected_accessories
+        key = category.rstrip("s") if category != "glasses" else "glasses"
+        result[key] = files
+    return jsonify(result)
+
+
+@app.route("/select", methods=["POST"])
+def select_accessory():
+    """Select or deselect an accessory.
+
+    Expects a JSON body::
+
+        {"category": "hat"|"glasses"|"necklace", "filename": "item.png"}
+
+    If the same accessory is already selected it is deselected (toggled off).
+
+    Returns the current state of ``selected_accessories``.
+    """
+    data = request.get_json(force=True)
+    category = data.get("category")
+    filename = data.get("filename")
+
+    if category not in selected_accessories:
+        return jsonify({"error": "Invalid category"}), 400
+
+    # Map category to its folder name
+    folder_map = {"hat": "hats", "glasses": "glasses", "necklace": "necklaces"}
+    full_path = os.path.join("accessories", folder_map[category], filename)
+
+    if not os.path.isfile(full_path):
+        return jsonify({"error": "File not found"}), 404
+
+    # Toggle: deselect if the same file is already active
+    if selected_accessories[category] == full_path:
+        selected_accessories[category] = None
+    else:
+        selected_accessories[category] = full_path
+
+    return jsonify(selected_accessories)
+
+
+@app.route("/snapshot", methods=["POST"])
+def take_snapshot():
+    """Save the latest processed frame as a JPEG in the ``snapshots/`` folder.
+
+    The filename is a UTC timestamp (``YYYYMMDD_HHMMSS.jpg``).
+
+    Returns::
+
+        {"filename": "20260101_143022.jpg"}
+    """
+    with _frame_lock:
+        frame = _latest_frame
+
+    if frame is None:
+        return jsonify({"error": "No frame available yet"}), 503
+
+    timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+    filename = f"{timestamp}.jpg"
+    filepath = os.path.join("snapshots", filename)
+    cv2.imwrite(filepath, frame)
+
+    return jsonify({"filename": filename})
+
+
+@app.route("/snapshots/<filename>")
+def serve_snapshot(filename):
+    """Serve a previously saved snapshot image."""
+    return send_from_directory("snapshots", filename)
+
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=5000, threaded=True)
