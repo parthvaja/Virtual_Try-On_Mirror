@@ -499,6 +499,22 @@ def serve_snapshot(filename):
     return send_from_directory("snapshots", filename)
 
 
+@app.route("/snapshots-list")
+def list_snapshots():
+    """Return a JSON list of snapshot filenames, newest first."""
+    files = sorted(
+        [f for f in os.listdir("snapshots") if f.lower().endswith(".jpg")],
+        reverse=True,
+    )
+    return jsonify(files)
+
+
+@app.route("/accessories/<category>/<filename>")
+def serve_accessory(category, filename):
+    """Serve an accessory image from the accessories folder."""
+    return send_from_directory(os.path.join("accessories", category), filename)
+
+
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------

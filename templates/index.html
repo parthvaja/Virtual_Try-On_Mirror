@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Virtual Try-On Mirror</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+  <header>
+    <h1>Virtual Try-On Mirror</h1>
+  </header>
+
+  <div class="app-layout">
+
+    <!-- Sidebar -->
+    <aside class="sidebar">
+
+      <section class="acc-section" data-category="hat">
+        <button class="acc-toggle" aria-expanded="true">
+          <span>Hats</span>
+          <span class="chevron">&#9662;</span>
+        </button>
+        <div class="acc-grid" id="grid-hat"></div>
+      </section>
+
+      <section class="acc-section" data-category="glasses">
+        <button class="acc-toggle" aria-expanded="true">
+          <span>Glasses</span>
+          <span class="chevron">&#9662;</span>
+        </button>
+        <div class="acc-grid" id="grid-glasses"></div>
+      </section>
+
+      <section class="acc-section" data-category="necklace">
+        <button class="acc-toggle" aria-expanded="true">
+          <span>Necklaces</span>
+          <span class="chevron">&#9662;</span>
+        </button>
+        <div class="acc-grid" id="grid-necklace"></div>
+      </section>
+
+    </aside>
+
+    <!-- Main area -->
+    <main class="main-area">
+      <div class="video-wrapper">
+        <img id="video-stream" src="/video_feed" alt="Live camera feed">
+        <span id="fit-dot" class="fit-dot" title="Fit quality"></span>
+      </div>
+
+      <button id="btn-snapshot" class="btn-snapshot">Take Snapshot</button>
+    </main>
+
+  </div>
+
+  <!-- Snapshot gallery -->
+  <section class="gallery-section">
+    <h2>Snapshots</h2>
+    <div id="gallery" class="gallery-row"></div>
+  </section>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
