@@ -89,12 +89,154 @@ def get_landmark_px(landmarks, idx, w, h):
 
 
 # ---------------------------------------------------------------------------
+# Accessory anchoring
+# ---------------------------------------------------------------------------
+
+
+def get_hat_anchor(landmarks, w, h):
+    """Compute hat placement from forehead and ear landmarks.
+
+    Bottom edge of the hat sits between the forehead top and the eyebrow
+    midpoint.  Width spans 1.6x the ear-to-ear distance.
+    """
+    forehead = get_landmark_px(landmarks, LM_FOREHEAD, w, h)
+    left_ear = get_landmark_px(landmarks, LM_LEFT_EAR, w, h)
+    right_ear = get_landmark_px(landmarks, LM_RIGHT_EAR, w, h)
+    left_brow = get_landmark_px(landmarks, LM_LEFT_EYEBROW_OUTER, w, h)
+    right_brow = get_landmark_px(landmarks, LM_RIGHT_EYEBROW_OUTER, w, h)
+
+    anchor_x = (left_ear[0] + right_ear[0]) // 2
+    brow_mid_y = (left_brow[1] + right_brow[1]) // 2
+    anchor_y = (forehead[1] + brow_mid_y) // 2
+
+    ear_dist = np.hypot(right_ear[0] - left_ear[0],
+                        right_ear[1] - left_ear[1])
+    target_w = ear_dist * 1.6
+
+    return anchor_x, anchor_y, target_w
+
+
+def get_glasses_anchor(landmarks, w, h):
+    """Compute glasses placement from eye outer corner landmarks.
+
+    Centred on the midpoint of outer eye corners.  Width spans 1.3x the
+    inter-eye distance.
+    """
+    left_eye = get_landmark_px(landmarks, LM_LEFT_EYE_OUTER, w, h)
+    right_eye = get_landmark_px(landmarks, LM_RIGHT_EYE_OUTER, w, h)
+
+    anchor_x = (left_eye[0] + right_eye[0]) // 2
+    anchor_y = (left_eye[1] + right_eye[1]) // 2
+
+    eye_dist = np.hypot(right_eye[0] - left_eye[0],
+                        right_eye[1] - left_eye[1])
+    target_w = eye_dist * 1.3
+
+    return anchor_x, anchor_y, target_w
+
+
+def get_necklace_anchor(landmarks, w, h):
+    """Compute necklace placement from jaw landmarks.
+
+    Positioned at the jaw midpoint shifted down by 15 % of the total face
+    height.  Width spans 1.2x the jaw distance.
+    """
+    jaw_left = get_landmark_px(landmarks, LM_JAW_LEFT, w, h)
+    jaw_right = get_landmark_px(landmarks, LM_JAW_RIGHT, w, h)
+    forehead = get_landmark_px(landmarks, LM_FOREHEAD, w, h)
+    chin = get_landmark_px(landmarks, LM_CHIN, w, h)
+
+    anchor_x = (jaw_left[0] + jaw_right[0]) // 2
+    mid_y = (jaw_left[1] + jaw_right[1]) // 2
+
+    face_height = np.hypot(chin[0] - forehead[0], chin[1] - forehead[1])
+    anchor_y = mid_y + int(face_height * 0.15)
+
+    jaw_dist = np.hypot(jaw_right[0] - jaw_left[0],
+                        jaw_right[1] - jaw_left[1])
+    target_w = jaw_dist * 1.2
+
+    return anchor_x, anchor_y, target_w
+
+
+ANCHOR_FUNCS = {
+    "hat": get_hat_anchor,
+    "glasses": get_glasses_anchor,
+    "necklace": get_necklace_anchor,
+}
+
+ACCESSORY_CONFIG = {
+    "hat":      {"align": "bottom"},
+    "glasses":  {"align": "center"},
+    "necklace": {"align": "center"},
+}
+
+
+# ---------------------------------------------------------------------------
+# Overlay rendering
+# ---------------------------------------------------------------------------
+
+
+def overlay_image(frame, png_path, anchor_x, anchor_y, target_width,
+                  align="center"):
+    """Alpha-blend a PNG accessory onto the frame.
+
+    The overlay is resized to *target_width* (aspect ratio preserved) and
+    composited using its alpha channel.  *align* controls vertical placement:
+    ``"center"`` for glasses/necklaces, ``"bottom"`` for hats (bottom edge at
+    the anchor).
+    """
+    overlay = cv2.imread(png_path, cv2.IMREAD_UNCHANGED)
+    if overlay is None:
+        return frame
+
+    if overlay.shape[2] == 3:
+        overlay = cv2.cvtColor(overlay, cv2.COLOR_BGR2BGRA)
+
+    target_w = max(1, int(target_width))
+    oh, ow = overlay.shape[:2]
+    target_h = max(1, int(target_w * oh / ow))
+    overlay = cv2.resize(overlay, (target_w, target_h),
+                         interpolation=cv2.INTER_AREA)
+
+    x1 = int(anchor_x - target_w / 2)
+    if align == "bottom":
+        y1 = int(anchor_y - target_h)
+    else:
+        y1 = int(anchor_y - target_h / 2)
+
+    x2, y2 = x1 + target_w, y1 + target_h
+
+    fh, fw = frame.shape[:2]
+    ox1, oy1 = max(x1, 0), max(y1, 0)
+    ox2, oy2 = min(x2, fw), min(y2, fh)
+
+    if ox1 >= ox2 or oy1 >= oy2:
+        return frame
+
+    ovx1, ovy1 = ox1 - x1, oy1 - y1
+    ovx2 = ovx1 + (ox2 - ox1)
+    ovy2 = ovy1 + (oy2 - oy1)
+
+    crop = overlay[ovy1:ovy2, ovx1:ovx2]
+    alpha = crop[:, :, 3].astype(np.float32) / 255.0
+    inv_alpha = 1.0 - alpha
+
+    roi = frame[oy1:oy2, ox1:ox2]
+    for c in range(3):
+        roi[:, :, c] = (alpha * crop[:, :, c]
+                        + inv_alpha * roi[:, :, c]).astype(np.uint8)
+    frame[oy1:oy2, ox1:ox2] = roi
+    return frame
+
+
+# ---------------------------------------------------------------------------
 # Frame processing
 # ---------------------------------------------------------------------------
 
 
 def process_frame(frame):
-    """Run FaceMesh detection and return the processed frame."""
+    """Run FaceMesh detection, overlay accessories, return processed frame."""
     frame = cv2.flip(frame, 1)
     h, w = frame.shape[:2]
 
@@ -103,6 +245,19 @@ def process_frame(frame):
 
     if not results.multi_face_landmarks:
         return frame
+
+    face = results.multi_face_landmarks[0]
+    landmarks = face.landmark
+
+    for acc_type, png_path in selected_accessories.items():
+        if png_path is None:
+            continue
+        anchor_func = ANCHOR_FUNCS.get(acc_type)
+        if anchor_func is None:
+            continue
+        ax, ay, target_w = anchor_func(landmarks, w, h)
+        cfg = ACCESSORY_CONFIG[acc_type]
+        overlay_image(frame, png_path, ax, ay, target_w, align=cfg["align"])
 
     return frame
 
