@@ -5,9 +5,7 @@ Real-time accessory try-on using MediaPipe FaceMesh pose estimation on NVIDIA Je
 ## Demo
 
 Screenshots and demo video will be added after testing.
-
-<!-- ![Demo Screenshot](docs/demo_screenshot.png) -->
-<!-- ![Demo Video](docs/demo_video.gif) -->
+![alt text](image.png)
 
 ## Features
 

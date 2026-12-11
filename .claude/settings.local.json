@@ -3,7 +3,10 @@
     "allow": [
       "Bash(find . -maxdepth 1 -not -name '.git' -not -name '.' -exec rm -rf {} +)",
       "Bash(mkdir -p accessories/hats accessories/glasses accessories/necklaces snapshots templates static docs)",
-      "Bash(touch accessories/hats/.gitkeep accessories/glasses/.gitkeep accessories/necklaces/.gitkeep snapshots/.gitkeep docs/.gitkeep)"
+      "Bash(touch accessories/hats/.gitkeep accessories/glasses/.gitkeep accessories/necklaces/.gitkeep snapshots/.gitkeep docs/.gitkeep)",
+      "Bash(pip show:*)",
+      "Bash(git add:*)",
+      "Bash(git commit:*)"
     ]
   }
 }
