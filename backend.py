@@ -78,6 +78,10 @@ selected_accessories = {
 _latest_frame = None
 _frame_lock = threading.Lock()
 
+# Temporal smoothing
+_smooth_positions = {}
+_EMA_ALPHA = 0.3
+
 # ---------------------------------------------------------------------------
 # 3D model points for head pose estimation (solvePnP)
 # ---------------------------------------------------------------------------
@@ -103,6 +107,53 @@ def get_landmark_px(landmarks, idx, w, h):
     """Convert a normalized FaceMesh landmark to pixel coordinates."""
     lm = landmarks[idx]
     return int(lm.x * w), int(lm.y * h)
+
+
+def smooth_point(key, x, y):
+    """Apply exponential moving average to reduce landmark jitter.
+
+    On the first call for a given *key* the raw position is returned.
+    Subsequent calls blend the new position with the previous smoothed value.
+    """
+    prev = _smooth_positions.get(key)
+    if prev is None:
+        _smooth_positions[key] = (float(x), float(y))
+        return x, y
+    sx = _EMA_ALPHA * x + (1 - _EMA_ALPHA) * prev[0]
+    sy = _EMA_ALPHA * y + (1 - _EMA_ALPHA) * prev[1]
+    _smooth_positions[key] = (sx, sy)
+    return int(sx), int(sy)
+
+
+# ---------------------------------------------------------------------------
+# Confidence scoring
+# ---------------------------------------------------------------------------
+
+
+def compute_confidence(landmarks, w, h):
+    """Estimate detection quality from face size relative to frame width."""
+    left_ear = get_landmark_px(landmarks, LM_LEFT_EAR, w, h)
+    right_ear = get_landmark_px(landmarks, LM_RIGHT_EAR, w, h)
+    face_width = np.hypot(right_ear[0] - left_ear[0],
+                          right_ear[1] - left_ear[1])
+    ratio = face_width / w
+    return min(1.0, max(0.2, ratio * 2.5))
+
+
+def draw_confidence(frame, confidence):
+    """Draw a colour-coded confidence bar in the top-left corner."""
+    if confidence > 0.7:
+        colour = (0, 220, 0)
+    elif confidence > 0.4:
+        colour = (0, 220, 220)
+    else:
+        colour = (0, 0, 220)
+
+    bar_w = int(80 * confidence)
+    cv2.rectangle(frame, (10, 10), (10 + bar_w, 22), colour, -1)
+    cv2.rectangle(frame, (10, 10), (90, 22), (100, 100, 100), 1)
+    cv2.putText(frame, f"{confidence:.0%}", (95, 21),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.4, colour, 1, cv2.LINE_AA)
 
 
 # ---------------------------------------------------------------------------
@@ -320,6 +371,7 @@ def process_frame(frame):
     landmarks = face.landmark
 
     roll = estimate_head_pose(landmarks, w, h)
+    confidence = compute_confidence(landmarks, w, h)
 
     for acc_type, png_path in selected_accessories.items():
         if png_path is None:
@@ -328,10 +380,12 @@ def process_frame(frame):
         if anchor_func is None:
             continue
         ax, ay, target_w = anchor_func(landmarks, w, h)
+        ax, ay = smooth_point(acc_type, ax, ay)
         cfg = ACCESSORY_CONFIG[acc_type]
         overlay_image(frame, png_path, ax, ay, target_w,
                       roll_deg=roll, align=cfg["align"])
 
+    draw_confidence(frame, confidence)
     return frame
 
 
