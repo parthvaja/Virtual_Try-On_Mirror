@@ -1,6 +1,7 @@
-ultralytics
 flask
 opencv-python
+mediapipe
 numpy
 matplotlib
 Pillow
+requests
