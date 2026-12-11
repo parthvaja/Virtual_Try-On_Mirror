@@ -1,13 +1,15 @@
 """
 Virtual Try-On Mirror
 
-Real-time accessory overlay using MediaPipe FaceMesh for precise facial
-landmark detection. Runs a Flask web server with MJPEG streaming.
+Real-time accessory overlay using MediaPipe FaceLandmarker for precise
+facial landmark detection (478 points with iris refinement).  Runs a Flask
+web server with MJPEG streaming.
 """
 
 import math
 import os
 import threading
+import urllib.request
 from datetime import datetime
 
 import cv2
@@ -24,16 +26,32 @@ app = Flask(__name__)
 os.makedirs("snapshots", exist_ok=True)
 
 # ---------------------------------------------------------------------------
-# MediaPipe FaceMesh
+# MediaPipe FaceLandmarker (Tasks API)
 # ---------------------------------------------------------------------------
 
-mp_face_mesh = mp.solutions.face_mesh
-face_mesh = mp_face_mesh.FaceMesh(
-    max_num_faces=1,
-    refine_landmarks=True,
-    min_detection_confidence=0.5,
+_MODEL_PATH = "face_landmarker.task"
+_MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/"
+              "face_landmarker/face_landmarker/float16/latest/"
+              "face_landmarker.task")
+
+if not os.path.exists(_MODEL_PATH):
+    print(f"Downloading {_MODEL_PATH} ...")
+    urllib.request.urlretrieve(_MODEL_URL, _MODEL_PATH)
+    print("Done.")
+
+_base_options = mp.tasks.BaseOptions(model_asset_path=_MODEL_PATH)
+_landmarker_options = mp.tasks.vision.FaceLandmarkerOptions(
+    base_options=_base_options,
+    running_mode=mp.tasks.vision.RunningMode.VIDEO,
+    num_faces=1,
+    min_face_detection_confidence=0.5,
+    min_face_presence_confidence=0.5,
     min_tracking_confidence=0.5,
 )
+face_landmarker = mp.tasks.vision.FaceLandmarker.create_from_options(
+    _landmarker_options
+)
+_frame_ts = 0  # monotonic timestamp for VIDEO mode
 
 # ---------------------------------------------------------------------------
 # Webcam
@@ -357,18 +375,20 @@ def overlay_image(frame, png_path, anchor_x, anchor_y, target_width,
 
 
 def process_frame(frame):
-    """Run FaceMesh detection, overlay accessories, return processed frame."""
+    """Run FaceLandmarker detection, overlay accessories, return processed frame."""
+    global _frame_ts
     frame = cv2.flip(frame, 1)
     h, w = frame.shape[:2]
 
     rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-    results = face_mesh.process(rgb)
+    mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+    _frame_ts += 33  # ~30 fps increments
+    results = face_landmarker.detect_for_video(mp_image, _frame_ts)
 
-    if not results.multi_face_landmarks:
+    if not results.face_landmarks:
         return frame
 
-    face = results.multi_face_landmarks[0]
-    landmarks = face.landmark
+    landmarks = results.face_landmarks[0]
 
     roll = estimate_head_pose(landmarks, w, h)
     confidence = compute_confidence(landmarks, w, h)
