@@ -5,6 +5,7 @@ Real-time accessory overlay using MediaPipe FaceMesh for precise facial
 landmark detection. Runs a Flask web server with MJPEG streaming.
 """
 
+import math
 import os
 import threading
 from datetime import datetime
@@ -78,6 +79,22 @@ _latest_frame = None
 _frame_lock = threading.Lock()
 
 # ---------------------------------------------------------------------------
+# 3D model points for head pose estimation (solvePnP)
+# ---------------------------------------------------------------------------
+
+_MODEL_POINTS = np.array([
+    (0.0, 0.0, 0.0),            # Nose tip (1)
+    (0.0, -330.0, -65.0),       # Chin (152)
+    (-225.0, 170.0, -135.0),    # Left eye outer (33)
+    (225.0, 170.0, -135.0),     # Right eye outer (263)
+    (-150.0, -150.0, -125.0),   # Left mouth corner (61)
+    (150.0, -150.0, -125.0),    # Right mouth corner (291)
+], dtype=np.float64)
+
+_POSE_LANDMARKS = [LM_NOSE_TIP, LM_CHIN, LM_LEFT_EYE_OUTER,
+                   LM_RIGHT_EYE_OUTER, LM_LEFT_MOUTH, LM_RIGHT_MOUTH]
+
+# ---------------------------------------------------------------------------
 # Utility
 # ---------------------------------------------------------------------------
 
@@ -86,6 +103,44 @@ def get_landmark_px(landmarks, idx, w, h):
     """Convert a normalized FaceMesh landmark to pixel coordinates."""
     lm = landmarks[idx]
     return int(lm.x * w), int(lm.y * h)
+
+
+# ---------------------------------------------------------------------------
+# Head pose estimation
+# ---------------------------------------------------------------------------
+
+
+def estimate_head_pose(landmarks, w, h):
+    """Estimate head roll angle in degrees using solvePnP.
+
+    Uses six stable landmarks (nose, chin, eye corners, mouth corners) to
+    fit a 3D head model.  Returns the roll component — positive means the
+    head is tilted to the right.
+    """
+    image_points = np.array([
+        get_landmark_px(landmarks, idx, w, h)
+        for idx in _POSE_LANDMARKS
+    ], dtype=np.float64)
+
+    focal_length = w
+    center = (w / 2, h / 2)
+    camera_matrix = np.array([
+        [focal_length, 0, center[0]],
+        [0, focal_length, center[1]],
+        [0, 0, 1],
+    ], dtype=np.float64)
+    dist_coeffs = np.zeros((4, 1))
+
+    success, rvec, _ = cv2.solvePnP(
+        _MODEL_POINTS, image_points, camera_matrix, dist_coeffs,
+        flags=cv2.SOLVEPNP_ITERATIVE,
+    )
+    if not success:
+        return 0.0
+
+    rmat, _ = cv2.Rodrigues(rvec)
+    roll = math.atan2(rmat[1, 0], rmat[0, 0])
+    return math.degrees(roll)
 
 
 # ---------------------------------------------------------------------------
@@ -178,13 +233,13 @@ ACCESSORY_CONFIG = {
 
 
 def overlay_image(frame, png_path, anchor_x, anchor_y, target_width,
-                  align="center"):
-    """Alpha-blend a PNG accessory onto the frame.
+                  roll_deg=0.0, align="center"):
+    """Alpha-blend a PNG accessory onto the frame with optional rotation.
 
-    The overlay is resized to *target_width* (aspect ratio preserved) and
-    composited using its alpha channel.  *align* controls vertical placement:
-    ``"center"`` for glasses/necklaces, ``"bottom"`` for hats (bottom edge at
-    the anchor).
+    The overlay is resized to *target_width* (aspect ratio preserved),
+    rotated by the head roll angle, and composited using its alpha channel.
+    *align* controls vertical placement: ``"center"`` for glasses/necklaces,
+    ``"bottom"`` for hats (bottom edge at the anchor).
     """
     overlay = cv2.imread(png_path, cv2.IMREAD_UNCHANGED)
     if overlay is None:
@@ -198,6 +253,21 @@ def overlay_image(frame, png_path, anchor_x, anchor_y, target_width,
     target_h = max(1, int(target_w * oh / ow))
     overlay = cv2.resize(overlay, (target_w, target_h),
                          interpolation=cv2.INTER_AREA)
+
+    # Rotate overlay to match head tilt
+    if abs(roll_deg) > 1.0:
+        center = (target_w // 2, target_h // 2)
+        M = cv2.getRotationMatrix2D(center, -roll_deg, 1.0)
+        cos_a, sin_a = abs(M[0, 0]), abs(M[0, 1])
+        new_w = int(target_h * sin_a + target_w * cos_a)
+        new_h = int(target_h * cos_a + target_w * sin_a)
+        M[0, 2] += (new_w - target_w) / 2
+        M[1, 2] += (new_h - target_h) / 2
+        overlay = cv2.warpAffine(overlay, M, (new_w, new_h),
+                                 flags=cv2.INTER_LINEAR,
+                                 borderMode=cv2.BORDER_CONSTANT,
+                                 borderValue=(0, 0, 0, 0))
+        target_w, target_h = new_w, new_h
 
     x1 = int(anchor_x - target_w / 2)
     if align == "bottom":
@@ -249,6 +319,8 @@ def process_frame(frame):
     face = results.multi_face_landmarks[0]
     landmarks = face.landmark
 
+    roll = estimate_head_pose(landmarks, w, h)
+
     for acc_type, png_path in selected_accessories.items():
         if png_path is None:
             continue
@@ -257,7 +329,8 @@ def process_frame(frame):
             continue
         ax, ay, target_w = anchor_func(landmarks, w, h)
         cfg = ACCESSORY_CONFIG[acc_type]
-        overlay_image(frame, png_path, ax, ay, target_w, align=cfg["align"])
+        overlay_image(frame, png_path, ax, ay, target_w,
+                      roll_deg=roll, align=cfg["align"])
 
     return frame
 
